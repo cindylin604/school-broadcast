@@ -1,0 +1,47 @@
+﻿{
+  "VoiceMode": "Female",
+  "ManualVoice": "",
+  "Speed": 0,
+  "Volume": 85,
+  "Repeat": 1,
+  "Chime": true,
+  "CloseToTray": true,
+  "PauseDate": "",
+  "Schedules": [
+    {
+      "Id": "example-morning",
+      "Enabled": false,
+      "Mode": "Weekdays",
+      "Date": "",
+      "Time": "07:50",
+      "Type": "Voice",
+      "Content": "各位同學早安，請準時到校，準備開始今天的課程。",
+      "VoiceMode": "Female",
+      "Repeat": 1
+    },
+    {
+      "Id": "example-lunch",
+      "Enabled": false,
+      "Mode": "Weekdays",
+      "Date": "",
+      "Time": "12:30",
+      "Type": "Voice",
+      "Content": "現在是午休時間，請同學保持安靜，好好休息。",
+      "VoiceMode": "Female",
+      "Repeat": 1
+    },
+    {
+      "Id": "example-dismiss",
+      "Enabled": false,
+      "Mode": "Weekdays",
+      "Date": "",
+      "Time": "15:55",
+      "Type": "Voice",
+      "Content": "放學時間到了，請同學整理書包，關好門窗和電源，平安回家。",
+      "VoiceMode": "Male",
+      "Repeat": 1
+    }
+  ],
+  "RemoteEnabled": false,
+  "RemotePin": ""
+}

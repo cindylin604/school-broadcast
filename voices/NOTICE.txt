@@ -1,0 +1,5 @@
+﻿打包語音說明
+- 女生聲音：Piper zh_CN-xiao_ya-medium（小雅），資料集 BZNSYP，非商業使用授權。
+- 男生聲音：Piper zh_CN-chaowen-medium（超文），資料集 OHF-Voice/voice-datasets，CC0。
+- 語音合成引擎：ONNX Runtime 1.12.1（MIT），bundled-tts 為本程式自製前端。
+- Microsoft Visual C++ Runtime DLL 與 runtime 資料夾的 vc_redist 安裝程式為 Microsoft 官方散布套件。
