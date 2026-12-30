@@ -255,6 +255,10 @@ if (-not (Test-Path $script:SettingsPath) -and (Test-Path $script:FallbackSettin
     $script:SettingsPath = $script:FallbackSettingsPath
 }
 $script:ReallyExit = $false
+$script:LogDir = Join-Path $script:AppDir 'logs'
+$script:SelfTestMode = $false
+$script:PendingApproval = $null
+$script:PendingApprovalForm = $null
 $script:LogLines = New-Object System.Collections.ArrayList
 $script:FiredKeys = @{}
 $script:AliasCounter = 0
@@ -288,6 +292,7 @@ function Get-DefaultSettings {
         PauseDate  = ''
         RemoteEnabled = $false
         RemotePin  = ''
+        RemoteDevices = @()
         Schedules  = @()
     }
 }
@@ -309,6 +314,7 @@ function Load-Settings {
             if ($null -ne $j.PauseDate)   { $s.PauseDate = [string]$j.PauseDate }
             if ($null -ne $j.RemoteEnabled) { $s.RemoteEnabled = [bool]$j.RemoteEnabled }
             if ($null -ne $j.RemotePin)   { $s.RemotePin = [string]$j.RemotePin }
+            if ($null -ne $j.RemoteDevices) { $s.RemoteDevices = @($j.RemoteDevices | ForEach-Object { [string]$_ }) }
             if ($null -ne $j.Schedules) {
                 $list = New-Object System.Collections.ArrayList
                 foreach ($r in @($j.Schedules)) {
@@ -344,10 +350,22 @@ function Load-Settings {
 $script:Settings = Load-Settings
 
 function Add-Log([string]$Text) {
-    $line = '{0}  {1}' -f (Get-Date -Format 'MM/dd HH:mm:ss'), $Text
+    # 紀錄檔長期保存：換行換成空白，避免姓名或廣播文字塞入假的紀錄行；
+    # PIN 不寫進紀錄（畫面上仍看得到），避免紀錄檔外傳時 PIN 跟著外流。
+    $Text = ($Text -replace '[\r\n]+', ' ')
+    $Text = ($Text -replace '(?i)(pin=)\d+', '$1******')
+    $Text = ($Text -replace '(PIN[：:]\s*)\d+', '$1******')
+    $now = Get-Date
+    $line = '{0}  {1}' -f $now.ToString('MM/dd HH:mm:ss'), $Text
     [void]$script:LogLines.Insert(0, $line)
     while ($script:LogLines.Count -gt 60) { $script:LogLines.RemoveAt($script:LogLines.Count - 1) }
     if ($script:LogBox) { $script:LogBox.Lines = [string[]]$script:LogLines.ToArray() }
+    try {
+        if (-not (Test-Path $script:LogDir)) { New-Item -ItemType Directory -Force $script:LogDir | Out-Null }
+        $logFile = Join-Path $script:LogDir ($now.ToString('yyyy-MM') + '.log')
+        $fileLine = '{0}  {1}' -f $now.ToString('yyyy-MM-dd HH:mm:ss'), $Text
+        [System.IO.File]::AppendAllText($logFile, $fileLine + "`r`n", [System.Text.Encoding]::UTF8)
+    } catch {}
 }
 
 function Set-KeepAwake([bool]$On) {
@@ -776,6 +794,7 @@ function Save-Settings {
         return '"' + $v + '"'
     }
     $boolText = { param([bool]$b) if ($b) { 'true' } else { 'false' } }
+    $deviceJson = @($script:Settings.RemoteDevices | ForEach-Object { & $esc ([string]$_) })
     $schedJson = @()
     foreach ($r in $script:Settings.Schedules) {
         $schedJson += ('{"Id":' + (& $esc ([string]$r.Id)) +
@@ -798,6 +817,7 @@ function Save-Settings {
         ',"PauseDate":' + (& $esc ([string]$pauseDate)) +
         ',"RemoteEnabled":' + (& $boolText ([bool]$script:RemoteCheck.Checked)) +
         ',"RemotePin":' + (& $esc ([string]$script:Settings.RemotePin)) +
+        ',"RemoteDevices":[' + ($deviceJson -join ',') + ']' +
         ',"Schedules":[' + ($schedJson -join ',') + ']}')
     try {
         $json | Out-File -Encoding utf8 $script:SettingsPath
@@ -821,7 +841,7 @@ function Save-Settings {
 
 # ---------- 介面 ----------
 $form = New-Object System.Windows.Forms.Form
-$form.Text = '國民中學自動廣播系統 v25（打包女生／男生聲音）'
+$form.Text = '國民中學自動廣播系統 v29（打包女生／男生聲音）'
 $workingArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $form.Size = New-Object System.Drawing.Size([Math]::Min(1140, $workingArea.Width), [Math]::Min(968, $workingArea.Height))
 $form.MinimumSize = New-Object System.Drawing.Size(900, 600)
@@ -1086,6 +1106,7 @@ $script:RemoteLabel.ForeColor = [System.Drawing.Color]::FromArgb(20, 90, 160)
 $btnNewPin = New-ButtonTo $form '換 PIN' 970 744 110 36
 $btnQrRemote = New-ButtonTo $form '手機掃 QR' 706 744 114 36
 $btnCopyRemote = New-ButtonTo $form '複製手機網址' 830 744 130 36
+$btnApprovedDevices = New-ButtonTo $form '已核准手機' 970 786 110 32
 $script:AutoStartCheck = New-CheckTo $form '開機自動啟動（只限目前這個 Windows 帳號）' 24 790 420
 $startupShortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'SchoolBroadcast.lnk'
 $script:AutoStartCheck.Checked = (Test-Path $startupShortcut)
@@ -1103,7 +1124,7 @@ $form.Controls.Add($script:LogBox)
 
 $btnExit = New-ButtonTo $form '結束程式' 980 864 136 40
 $btnExit.Anchor = 'Bottom,Right'
-[void](New-LabelTo $form '提醒：電腦要開機登入、程式要開著，聲音輸出要選接到學校廣播的裝置。' 470 794 640 26 10 $false)
+[void](New-LabelTo $form '提醒：電腦要開機登入、程式要開著，聲音輸出要選接到學校廣播的裝置。' 470 794 480 26 10 $false)
 
 function Get-ModeText([string]$Mode) {
     if ($Mode -eq 'Once') { return '一次' }
@@ -1378,12 +1399,72 @@ $script:RemoteCheck.Add_CheckedChanged({
     }
     [void](Save-Settings)
 })
+
+$btnApprovedDevices.Add_Click({
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = '已核准手機'
+    $dlg.Size = New-Object System.Drawing.Size(560, 460)
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.FormBorderStyle = 'FixedDialog'
+    $dlg.MaximizeBox = $false
+    $dlg.MinimizeBox = $false
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = '這些手機以後遙控不用再核准。老師換手機或離職，選取後按「移除選取的手機」，舊手機馬上不能用。'
+    $lbl.Location = New-Object System.Drawing.Point(20, 16)
+    $lbl.Size = New-Object System.Drawing.Size(500, 44)
+    $lbl.Font = New-Object System.Drawing.Font('Microsoft JhengHei', 11)
+    $dlg.Controls.Add($lbl)
+    $list = New-Object System.Windows.Forms.ListBox
+    $list.Location = New-Object System.Drawing.Point(20, 66)
+    $list.Size = New-Object System.Drawing.Size(500, 280)
+    $list.Font = New-Object System.Drawing.Font('Microsoft JhengHei', 12)
+    $refreshList = {
+        $list.Items.Clear()
+        foreach ($entry in @($script:Settings.RemoteDevices)) {
+            $parts = ([string]$entry).Split('|')
+            if ($parts.Count -ge 2) { [void]$list.Items.Add("$($parts[1])　（手機編號 $($parts[0])）") }
+        }
+        if ($list.Items.Count -eq 0) { [void]$list.Items.Add('（目前沒有已核准手機）') }
+    }
+    & $refreshList
+    $dlg.Controls.Add($list)
+    $btnRemove = New-Object System.Windows.Forms.Button
+    $btnRemove.Text = '移除選取的手機'
+    $btnRemove.Location = New-Object System.Drawing.Point(70, 366)
+    $btnRemove.Size = New-Object System.Drawing.Size(190, 42)
+    $btnRemove.Font = New-Object System.Drawing.Font('Microsoft JhengHei', 12)
+    $btnRemove.Add_Click({
+        $idx = $list.SelectedIndex
+        $entries = @($script:Settings.RemoteDevices)
+        if ($idx -lt 0 -or $idx -ge $entries.Count) {
+            [System.Windows.Forms.MessageBox]::Show('請先點選一支手機。', '已核准手機') | Out-Null
+            return
+        }
+        $parts = ([string]$entries[$idx]).Split('|')
+        $ans = [System.Windows.Forms.MessageBox]::Show("確定移除 $($parts[1])（手機編號 $($parts[0])）嗎？移除後這支手機要重新核准才能遙控。", '移除已核准手機', 'YesNo')
+        if ($ans -eq 'Yes') {
+            $script:Settings.RemoteDevices = @($entries | Where-Object { $_ -ne $entries[$idx] })
+            [void](Save-Settings)
+            Add-Log "已移除核准手機：$($parts[1])（手機編號 $($parts[0])）。"
+            & $refreshList
+        }
+    })
+    $dlg.Controls.Add($btnRemove)
+    $btnCloseDlg = New-Object System.Windows.Forms.Button
+    $btnCloseDlg.Text = '關閉'
+    $btnCloseDlg.Location = New-Object System.Drawing.Point(300, 366)
+    $btnCloseDlg.Size = New-Object System.Drawing.Size(160, 42)
+    $btnCloseDlg.Font = New-Object System.Drawing.Font('Microsoft JhengHei', 12)
+    $btnCloseDlg.Add_Click({ $dlg.Close() })
+    $dlg.Controls.Add($btnCloseDlg)
+    [void]$dlg.ShowDialog($form)
+})
 $btnCopyRemote.Add_Click({
     $ip = Get-LanAddress
     if ([string]::IsNullOrEmpty($ip)) { Add-Log '找不到區網 IP，無法複製手機網址。'; return }
     $url = 'http://' + $ip + ':' + $script:RemotePort + '/?pin=' + $script:Settings.RemotePin
     [System.Windows.Forms.Clipboard]::SetText($url)
-    Add-Log "已複製手機網址：$url（PIN：$($script:Settings.RemotePin)）。也可以試 http://$($env:COMPUTERNAME).local:$($script:RemotePort)"
+    Add-Log "已複製手機網址（網址含 PIN，紀錄不寫 PIN）。也可以試 http://$($env:COMPUTERNAME).local:$($script:RemotePort)"
 })
 $btnQrRemote.Add_Click({
     if (-not $script:RemoteCheck.Checked) {
@@ -1438,7 +1519,7 @@ $btnQrRemote.Add_Click({
     [void]$dlg.ShowDialog($form)
     $bmp.Dispose()
     $dlg.Dispose()
-    Add-Log "已顯示手機遙控 QR code：$url"
+    Add-Log '已顯示手機遙控 QR code（QR code 含 PIN，紀錄不寫 PIN）。'
 })
 $btnNewPin.Add_Click({
     $script:Settings.RemotePin = '{0:000000}' -f (Get-Random -Minimum 0 -Maximum 1000000)
@@ -1448,7 +1529,7 @@ $btnNewPin.Add_Click({
         Update-RemoteLabel
     }
     [void](Save-Settings)
-    Add-Log "手機遙控 PIN 已更換：$($script:Settings.RemotePin)（舊 PIN 立即失效）"
+    Add-Log '手機遙控 PIN 已更換（舊 PIN 立即失效；新 PIN 看畫面，紀錄不寫 PIN）。'
 })
 
 # ---------- 手機遙控 ----------
@@ -1479,13 +1560,13 @@ function Get-LanAddresses {
             if (-not $list.Contains($ip)) { [void]$list.Add($ip) }
         }
     } catch {}
-    return $list
+    return ,$list
 }
 
 function Get-LanAddress {
     $list = Get-LanAddresses
     foreach ($ip in $list) {
-        if ($ip.StartsWith('192.168.') -or $ip.StartsWith('10.')) { return $ip }
+        if ($ip.StartsWith('192.168.') -or $ip.StartsWith('10.') -or $ip -match '^172\.(1[6-9]|2[0-9]|3[01])\.') { return $ip }
     }
     if ($list.Count -gt 0) { return [string]$list[0] }
     return ''
@@ -1558,7 +1639,7 @@ function Start-RemoteServer {
             $client.Close()
         } catch {}
         $allIps = Get-LanAddresses
-        Add-Log "手機遙控已啟用：$($script:RemoteLabel.Text)"
+        Add-Log '手機遙控已啟用（網址與 PIN 看畫面，紀錄不寫 PIN）。'
         if ($allIps.Count -gt 1) {
             Add-Log "這台電腦有多個區網 IP：$($allIps -join '、')。手機打不開畫面上的網址時，換其他 IP 試（格式 http://IP:$($script:RemotePort)）。"
         }
@@ -1573,6 +1654,117 @@ function Start-RemoteServer {
     }
 }
 
+function Get-SecretHash([string]$Secret) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Secret))
+        return ([System.BitConverter]::ToString($bytes)).Replace('-', '').ToLower()
+    } finally { $sha.Dispose() }
+}
+
+function Get-ApprovedDevice([string]$DeviceId, [string]$Secret) {
+    if ([string]::IsNullOrEmpty($Secret)) { return $null }
+    $hash = Get-SecretHash $Secret
+    foreach ($entry in @($script:Settings.RemoteDevices)) {
+        $parts = ([string]$entry).Split('|')
+        if ($parts.Count -ge 3 -and $parts[0] -eq $DeviceId -and $parts[2] -eq $hash) {
+            return @{ Id = $parts[0]; Name = $parts[1] }
+        }
+    }
+    return $null
+}
+
+function Execute-RemoteCommand($Map, [string]$Who) {
+    $voice = [string]$Map['voice']
+    if ($voice -ne 'Male') { $voice = 'Female' }
+    $repeat = 1
+    try { $repeat = [int]$Map['repeat'] } catch {}
+    if ($repeat -lt 1) { $repeat = 1 }
+    if ($repeat -gt 5) { $repeat = 5 }
+    if ($Map['action'] -eq 'stop') {
+        Stop-AllBroadcast
+        Add-Log "手機遙控 $Who：停止廣播。"
+    } elseif ($Map['action'] -eq 'template') {
+        $key = [string]$Map['template']
+        if ($script:TemplateTextsByKey.ContainsKey($key)) {
+            Add-Log "手機遙控 $Who：常用廣播 $key。"
+            Start-Broadcast @{ Type = 'Voice'; Content = $script:TemplateTextsByKey[$key]; VoiceMode = $voice; Repeat = $repeat; Label = '手機遙控廣播' }
+        }
+    } elseif ($Map['action'] -eq 'speak') {
+        $text = ''
+        try { $text = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$Map['text64'])) } catch {}
+        if (-not [string]::IsNullOrWhiteSpace($text)) {
+            Add-Log "手機遙控 $Who：打字廣播「$text」"
+            Start-Broadcast @{ Type = 'Voice'; Content = $text; VoiceMode = $voice; Repeat = $repeat; Label = '手機遙控廣播' }
+        }
+    }
+}
+
+function Close-PendingApprovalForm {
+    if ($null -ne $script:PendingApprovalForm) {
+        try { $script:PendingApprovalForm.Close() } catch {}
+        $script:PendingApprovalForm = $null
+    }
+}
+
+function Resolve-PendingApproval([bool]$Allow, [string]$Reason) {
+    $pending = $script:PendingApproval
+    if ($null -eq $pending) { return }
+    $script:PendingApproval = $null
+    Close-PendingApprovalForm
+    if ($Allow) {
+        $script:Settings.RemoteDevices = @($script:Settings.RemoteDevices | Where-Object { -not ([string]$_).StartsWith($pending.DeviceId + '|') }) + ($pending.DeviceId + '|' + $pending.Name + '|' + (Get-SecretHash $pending.Secret))
+        [void](Save-Settings)
+        Add-Log "手機遙控認證核准：$($pending.Who)，以後這支手機可直接遙控。"
+        Execute-RemoteCommand $pending.Map $pending.Who
+    } else {
+        Add-Log "手機遙控認證拒絕（$Reason）：$($pending.Who) 想執行 $($pending.Preview)，未核准，不廣播。"
+    }
+}
+
+function Check-PendingApproval {
+    if ($null -ne $script:PendingApproval -and (Get-Date) -ge $script:PendingApproval.Deadline) {
+        Resolve-PendingApproval $false '逾時 60 秒沒人核准'
+    }
+}
+
+function Show-PendingApprovalForm($Pending) {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = '手機遙控認證'
+    $dlg.Size = New-Object System.Drawing.Size(520, 380)
+    $dlg.StartPosition = 'CenterScreen'
+    $dlg.FormBorderStyle = 'FixedDialog'
+    $dlg.MaximizeBox = $false
+    $dlg.MinimizeBox = $false
+    $dlg.TopMost = $true
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = "有一支沒核准過的手機想遙控廣播：`n`n姓名：$($Pending.Name)`n手機編號：$($Pending.DeviceId)`nIP：$($Pending.Ip)`n要做的事：$($Pending.Preview)`n`n是老師本人的手機才按「核准」。核准後這支手機以後不用再問。`n60 秒沒按會自動拒絕，不影響預約廣播。"
+    $lbl.Location = New-Object System.Drawing.Point(24, 20)
+    $lbl.Size = New-Object System.Drawing.Size(464, 220)
+    $lbl.Font = New-Object System.Drawing.Font('Microsoft JhengHei', 12)
+    $dlg.Controls.Add($lbl)
+    $btnAllow = New-Object System.Windows.Forms.Button
+    $btnAllow.Text = '核准這支手機'
+    $btnAllow.Location = New-Object System.Drawing.Point(70, 268)
+    $btnAllow.Size = New-Object System.Drawing.Size(170, 44)
+    $btnAllow.Font = New-Object System.Drawing.Font('Microsoft JhengHei', 12, [System.Drawing.FontStyle]::Bold)
+    $btnAllow.Add_Click({ Resolve-PendingApproval $true '' })
+    $dlg.Controls.Add($btnAllow)
+    $btnDeny = New-Object System.Windows.Forms.Button
+    $btnDeny.Text = '拒絕'
+    $btnDeny.Location = New-Object System.Drawing.Point(270, 268)
+    $btnDeny.Size = New-Object System.Drawing.Size(170, 44)
+    $btnDeny.Font = New-Object System.Drawing.Font('Microsoft JhengHei', 12)
+    $btnDeny.Add_Click({ Resolve-PendingApproval $false '管理員按拒絕' })
+    $dlg.Controls.Add($btnDeny)
+    $dlg.Add_FormClosed({
+        if ($null -ne $script:PendingApproval) { Resolve-PendingApproval $false '核准視窗被關閉' }
+    })
+    $script:PendingApprovalForm = $dlg
+    $dlg.Show()
+    $dlg.BringToFront()
+}
+
 function Process-RemoteQueue {
     if (-not $script:RemoteCheck.Checked) { return }
     $files = @(Get-ChildItem $script:RemoteQueueDir -Filter 'cmd-*.cmd' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)
@@ -1584,30 +1776,38 @@ function Process-RemoteQueue {
                 if ($idx -gt 0) { $map[$line.Substring(0, $idx)] = $line.Substring($idx + 1) }
             }
             Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue
-            $voice = [string]$map['voice']
-            if ($voice -ne 'Male') { $voice = 'Female' }
-            $repeat = 1
-            try { $repeat = [int]$map['repeat'] } catch {}
-            if ($repeat -lt 1) { $repeat = 1 }
-            if ($repeat -gt 5) { $repeat = 5 }
             $ip = [string]$map['ip']
-            if ($map['action'] -eq 'stop') {
-                Stop-AllBroadcast
-                Add-Log "手機遙控（$ip）：停止廣播。"
-            } elseif ($map['action'] -eq 'template') {
-                $key = [string]$map['template']
-                if ($script:TemplateTextsByKey.ContainsKey($key)) {
-                    Add-Log "手機遙控（$ip）：常用廣播 $key。"
-                    Start-Broadcast @{ Type = 'Voice'; Content = $script:TemplateTextsByKey[$key]; VoiceMode = $voice; Repeat = $repeat; Label = '手機遙控廣播' }
-                }
-            } elseif ($map['action'] -eq 'speak') {
-                $text = ''
-                try { $text = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$map['text64'])) } catch {}
-                if (-not [string]::IsNullOrWhiteSpace($text)) {
-                    Add-Log "手機遙控（$ip）：打字廣播。"
-                    Start-Broadcast @{ Type = 'Voice'; Content = $text; VoiceMode = $voice; Repeat = $repeat; Label = '手機遙控廣播' }
-                }
+            $deviceId = [string]$map['device']
+            $secret = [string]$map['secret']
+            $deviceName = ''
+            try { $deviceName = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$map['name64'])) } catch {}
+            $deviceName = $deviceName.Replace('|', ' ').Trim()
+            if ([string]::IsNullOrWhiteSpace($deviceId) -or [string]::IsNullOrWhiteSpace($deviceName) -or [string]::IsNullOrWhiteSpace($secret)) {
+                Add-Log "手機遙控（IP $ip）：沒有姓名、手機編號或密鑰，已拒絕。請重新整理手機頁面後再送。"
+                continue
             }
+            $approvedDevice = Get-ApprovedDevice $deviceId $secret
+            if ($null -ne $approvedDevice) {
+                $who = "$($approvedDevice.Name)（手機編號 $deviceId，IP $ip）"
+                Execute-RemoteCommand $map $who
+                continue
+            }
+            $preview = [string]$map['action']
+            if ($map['action'] -eq 'speak') {
+                try { $preview = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$map['text64'])) } catch {}
+            } elseif ($map['action'] -eq 'template') { $preview = '常用廣播 ' + [string]$map['template'] }
+            elseif ($map['action'] -eq 'stop') { $preview = '停止廣播' }
+            $who = "$deviceName（手機編號 $deviceId，IP $ip）"
+            if ($null -ne $script:PendingApproval) {
+                Add-Log "手機遙控認證拒絕（已有另一支手機等核准）：$who 想執行 $preview，不廣播。請等核准視窗處理完再送一次。"
+                continue
+            }
+            $script:PendingApproval = @{
+                Map = $map; DeviceId = $deviceId; Name = $deviceName; Secret = $secret
+                Ip = $ip; Who = $who; Preview = $preview; Deadline = (Get-Date).AddSeconds(60)
+            }
+            Add-Log "手機遙控等核准：$who 想執行 $preview。60 秒內沒核准自動拒絕。"
+            Show-PendingApprovalForm $script:PendingApproval
         } catch {
             Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue
         }
@@ -1724,6 +1924,7 @@ $timer.Add_Tick({
     }
     Check-SynthJob
     Check-AudioFinished
+    Check-PendingApproval
     Process-RemoteQueue
     Check-Schedules
     Update-Display
@@ -1739,7 +1940,7 @@ if ($script:VoiceInfos.Count -eq 0) {
 } else {
     $names = @()
     foreach ($v in $script:VoiceInfos) { $names += "$($v.Name)（$(Get-GenderText $v.Gender)，$($v.Culture)）" }
-    Add-Log "程式已啟動（v25）。電腦可用語音：$($names -join '、')"
+    Add-Log "程式已啟動（v29）。電腦可用語音：$($names -join '、')"
     $bundledExe = Join-Path $script:AppDir 'engine-x64\bundled-tts.exe'
     if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') { $bundledExe = Join-Path $script:AppDir 'engine-x86\bundled-tts.exe' }
     try {
@@ -1783,10 +1984,11 @@ if (Test-Path (Join-Path $script:AppDir 'selftest.flag')) {
             Write-SelfTest "FAIL $Name : $($_.Exception.Message)"
         }
     }
+    $script:SelfTestMode = $true
     $form.Add_Shown({
         Wait-SelfTest 2
         Step-SelfTest '視窗標題與捲動' {
-            if ($form.Text -notmatch 'v25') { throw "標題不是 v25: $($form.Text)" }
+            if ($form.Text -notmatch 'v29') { throw "標題不是 v29: $($form.Text)" }
             if (-not $form.AutoScroll) { throw 'AutoScroll 未開' }
             Write-SelfTest "  title=$($form.Text) size=$($form.Width)x$($form.Height)"
         }
@@ -1897,10 +2099,29 @@ if (Test-Path (Join-Path $script:AppDir 'selftest.flag')) {
             $bad = $null
             try { Invoke-WebRequest -Uri 'http://127.0.0.1:8765/api/command' -Method Post -Body @{pin='000000';action='stop'} -UseBasicParsing -TimeoutSec 10 | Out-Null } catch { $bad = $_.Exception.Response.StatusCode }
             Write-SelfTest "  wrong-pin-status=$bad"
-            $ok = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/api/command' -Method Post -Body @{pin=$pin;action='speak';text='各位同學請注意，這是手機遙控自動測試。';voice='Female';repeat='1'} -UseBasicParsing -TimeoutSec 10
+            $script:Settings.RemoteDevices = @($script:Settings.RemoteDevices) + ('SELFTEST01|自動測試手機|' + (Get-SecretHash '0123456789abcdef0123456789abcdef'))
+            $ok = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/api/command' -Method Post -Body @{pin=$pin;action='speak';text='各位同學請注意，這是手機遙控自動測試。';voice='Female';repeat='1';device='SELFTEST01';name='假冒者';secret='0123456789abcdef0123456789abcdef'} -UseBasicParsing -TimeoutSec 10
             Write-SelfTest "  speak-status=$($ok.StatusCode)"
             Wait-SelfTest 18; $btnStop.PerformClick()
+            $unknown = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/api/command' -Method Post -Body @{pin=$pin;action='stop';device='UNKNOWN99';name='未核准手機';secret='fedcba9876543210fedcba9876543210'} -UseBasicParsing -TimeoutSec 10
+            Write-SelfTest "  unknown-device-status=$($unknown.StatusCode)"
+            Wait-SelfTest 2
+            if ($null -eq $script:PendingApproval) { throw '未核准手機沒有進入等核准' }
+            $script:PendingApproval.Deadline = (Get-Date).AddSeconds(-1)
+            Check-PendingApproval
+            Wait-SelfTest 1
+            if ($null -ne $script:PendingApproval) { throw '核准逾時沒有自動拒絕' }
+            if (@($script:Settings.RemoteDevices | Where-Object { ([string]$_).StartsWith('UNKNOWN99|') }).Count -gt 0) { throw '未核准手機被放行' }
             $script:RemoteCheck.Checked = $false; Wait-SelfTest 2
+        }
+        Step-SelfTest '紀錄檔寫入' {
+            $logFile = Join-Path $script:LogDir ((Get-Date).ToString('yyyy-MM') + '.log')
+            if (-not (Test-Path $logFile)) { throw '紀錄檔不存在' }
+            $logText = [System.IO.File]::ReadAllText($logFile, [System.Text.Encoding]::UTF8)
+            if ($logText -notmatch '自動測試手機') { throw '紀錄檔沒有手機遙控姓名' }
+            if ($logText -notmatch '認證拒絕') { throw '紀錄檔沒有認證拒絕紀錄' }
+            if ($logText -match '假冒者') { throw '紀錄檔用了手機自填的假姓名' }
+            Write-SelfTest "  log-file=$logFile"
         }
         Step-SelfTest 'QR code 產生' {
             $rows = [QrCodeGen]::Encode('http://192.168.1.100:8765/?pin=123456')

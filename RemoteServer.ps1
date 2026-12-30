@@ -41,6 +41,9 @@ small{color:#5a7186}
 <body>
 <h1>國民中學廣播遙控</h1>
 <div class="card">
+<label>你的姓名（第一次填，之後這支手機會記住）</label>
+<input id="name" autocomplete="name" placeholder="例如 王小明老師">
+<small id="deviceInfo"></small>
 <label>PIN（看廣播電腦畫面上的數字）</label>
 <input id="pin" inputmode="numeric" autocomplete="off" placeholder="例如 123456">
 <label>聲音</label>
@@ -76,7 +79,15 @@ small{color:#5a7186}
 <script>
 var voice='Female';
 function setVoice(v){voice=v;document.getElementById('btnF').className=(v==='Female'?'sel':'');document.getElementById('btnM').className=(v==='Male'?'sel':'');}
+function getDeviceId(){try{var id=localStorage.getItem('bcastDeviceId');if(!id){id='';var chars='ABCDEFGHJKMNPQRSTUVWXYZ23456789';for(var i=0;i<8;i++){id+=chars.charAt(Math.floor(Math.random()*chars.length));}localStorage.setItem('bcastDeviceId',id);}return id;}catch(e){return 'UNKNOWN';}}
+function getDeviceSecret(){try{var sec=localStorage.getItem('bcastDeviceSecret');if(!sec){var arr=new Uint8Array(16);if(window.crypto&&crypto.getRandomValues){crypto.getRandomValues(arr);}else{for(var i=0;i<16;i++){arr[i]=Math.floor(Math.random()*256);}}sec='';for(var j=0;j<16;j++){sec+=('0'+arr[j].toString(16)).slice(-2);}localStorage.setItem('bcastDeviceSecret',sec);}return sec;}catch(e){return '';}}
 function post(data){
+  var name=document.getElementById('name').value.trim();
+  if(!name){document.getElementById('msg').textContent='請先填你的姓名，廣播紀錄才知道是誰播的。';document.getElementById('name').focus();return;}
+  try{localStorage.setItem('bcastName',name);}catch(e){}
+  data.name=name;
+  data.device=getDeviceId();
+  data.secret=getDeviceSecret();
   data.pin=document.getElementById('pin').value.trim();
   data.voice=voice;
   data.repeat=document.getElementById('repeat').value;
@@ -84,7 +95,7 @@ function post(data){
   var msg=document.getElementById('msg');msg.textContent='送出中…';
   fetch('/api/command',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
     .then(function(r){return r.text();})
-    .then(function(t){msg.textContent=(t==='OK'?'已送出，廣播電腦會馬上播。':'失敗：'+t);})
+    .then(function(t){msg.textContent=(t==='OK'?'已送出。第一次用這支手機，廣播電腦會跳出核准視窗，核准後才會播。':'失敗：'+t);})
     .catch(function(e){msg.textContent='連不上廣播電腦，請確認同一個 WiFi。';});
 }
 var templates={
@@ -100,7 +111,7 @@ paging:'請三年一班王小明同學，現在到學務處報到。'};
 function sendTemplate(k){document.getElementById('text').value=templates[k];document.getElementById('msg').textContent='已選常用廣播，內容在下方文字框，確認後按「立即廣播」。';document.getElementById('text').scrollIntoView({behavior:'smooth'});}
 function sendText(){var t=document.getElementById('text').value.trim();if(!t){document.getElementById('msg').textContent='請先打字。';return;}post({action:'speak',text:t});}
 function sendStop(){post({action:'stop'});}
-try{var qp=new URLSearchParams(location.search).get('pin');if(qp){document.getElementById('pin').value=qp;localStorage.setItem('bcastPin',qp);}else{var saved=localStorage.getItem('bcastPin');if(saved){document.getElementById('pin').value=saved;}}
+try{var savedName=localStorage.getItem('bcastName');if(savedName){document.getElementById('name').value=savedName;}document.getElementById('deviceInfo').textContent='這支手機編號：'+getDeviceId()+'（第一次使用，廣播電腦會請管理員核准）';document.getElementById('name').addEventListener('change',function(){localStorage.setItem('bcastName',this.value.trim());});var qp=new URLSearchParams(location.search).get('pin');if(qp){document.getElementById('pin').value=qp;localStorage.setItem('bcastPin',qp);}else{var saved=localStorage.getItem('bcastPin');if(saved){document.getElementById('pin').value=saved;}}
 document.getElementById('pin').addEventListener('change',function(){localStorage.setItem('bcastPin',this.value.trim());});}catch(e){}
 </script>
 </body>
@@ -201,18 +212,32 @@ while ($true) {
                 $validTemplates = @('morning','class-start','class-end','lunch','dismiss','assembly','drill','exam','paging')
                 if ($action -eq 'template' -and $validTemplates -notcontains $template) { $action = '' }
                 if ($action -eq 'speak' -and [string]::IsNullOrWhiteSpace($text)) { $action = '' }
-                if (@('speak','template','stop') -notcontains $action) {
+                $deviceId = ([string]$form['device']).Trim().ToUpper()
+                $deviceSecret = ([string]$form['secret']).Trim().ToLower()
+                $deviceName = ([string]$form['name']).Trim()
+                if ($deviceName.Length -gt 30) { $deviceName = $deviceName.Substring(0, 30) }
+                if ([string]::IsNullOrWhiteSpace($deviceName)) {
+                    Send-Response $stream 400 'text/plain' '請先填姓名'
+                } elseif ($deviceId -notmatch '^[A-Z0-9-]{4,32}$') {
+                    Send-Response $stream 400 'text/plain' '手機編號不正確，請重新整理頁面'
+                } elseif ($deviceSecret -notmatch '^[a-f0-9]{32,64}$') {
+                    Send-Response $stream 400 'text/plain' '手機密鑰不正確，請重新整理頁面'
+                } elseif (@('speak','template','stop') -notcontains $action) {
                     Send-Response $stream 400 'text/plain' '指令不正確'
                 } else {
                     $remoteIp = ''
                     try { $remoteIp = $client.Client.RemoteEndPoint.Address.ToString() } catch {}
                     $textB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($text))
+                    $nameB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($deviceName))
                     $lines = @(
                         'action=' + $action
                         'voice=' + $voice
                         'repeat=' + $repeat
                         'template=' + $template
                         'ip=' + $remoteIp
+                        'device=' + $deviceId
+                        'secret=' + $deviceSecret
+                        'name64=' + $nameB64
                         'text64=' + $textB64
                     )
                     $id = [guid]::NewGuid().ToString('N')
